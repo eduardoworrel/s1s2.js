@@ -531,3 +531,37 @@ Reading: against the bf16 oracle the reader is close in the median and its accur
 The full-WebGPU run (before these workarounds) gave accuracy 0.75 against 0.90 at n = 60. The shipped configuration therefore runs the vision graph on WASM (`visionDevice: "wasm"`).
 
 **What was ruled out on the text graph.** Chunked prefill is not needed: a 200-token prefill in blocks of 16, 32 and 40 tokens gives the same numbers as one block, and the text graph on WebGPU equals the same graph on CPU with `accuracy_level` 0 to the last digit. An earlier comparison of WebGPU against CPU with `accuracy_level` 4 (int8-quantised activations on CPU) looked like a divergence from layer 17 on; it is the CPU's activation quantisation, not a WebGPU error, and the CPU with `accuracy_level` 0 gives the same decisions as the default (table).
+
+### 10.10 The vision graph on WebGPU: version matrix, threads, alternatives (26 November 2026)
+
+**Version matrix.** The same vision graph (`vision.onnx` of onnx-community/Qwen3-VL-4B-Instruct-ONNX, cuda layout, fp16; same pixels; Chrome headless, Apple silicon) run on the WebGPU and on the WASM provider of each onnxruntime-web build, comparing the `image_features` rms (WASM = 0.6075, equal to ONNX Runtime CPU) and the largest absolute difference between the two providers (`recipes/visual-jev-image/browser-ortver.html`):
+
+| onnxruntime-web | WebGPU rms | max abs difference to WASM | verdict |
+|---|---|---|---|
+| 1.22.0 | 1.625 | 9.28 | wrong |
+| 1.30.0 | 0.2712 | 6.86 | wrong |
+| 1.31.1 (latest, the one this library pins) | 0.2712 | 6.86 | wrong |
+| 1.32.0-dev.20261030 (first 1.32 build; nothing was published between 1.31.1 and it) | 0.6094 | 1.36 | right |
+| 1.32.0-dev.20261102, 20261105, 20261108, 20261110 | 0.6094 | 1.36 | right |
+| 1.33.0-dev.20261112 | 0.6094 | 1.36 | right |
+
+So the fault is in 1.31.1 and earlier and is gone in the 1.32 line (no stable 1.32 exists on npm yet; `latest` is 1.31.1, `dev` is 1.33.0-dev). Which change fixed it was not looked for. The cpu-layout vision graph (int4 `GatherBlockQuantized`, fp32 io) is **still wrong** on WebGPU in 1.32.0-dev.20261110 (n = 60: accuracy 0.67 against 0.90, 19 flips against CPU): use the cuda layout with 1.32 dev.
+
+**Full WebGPU with onnxruntime-web 1.32.0-dev.20261110** (vision and text both on WebGPU, cuda layout fp16 for both graphs, `ImageModel` unchanged, 240 ScienceQA questions as in 10.9):
+
+| | n | result |
+|---|---|---|
+| time per question, median / p95 | 240 | 4.7 s / 6.5 s (vision 0.73 s, branch 3.9 s); 15.6 s with vision on WASM |
+| accuracy | 240 | 0.900 (Wilson 95%: 0.856 to 0.932); CPU 0.917 |
+| against ONNX Runtime CPU (float32 build): abs dp | 240 | median 0.0012, **p95 0.301**, max 0.878; 8 flips (3.3%) |
+| against ONNX Runtime CPU (the fp16 build on CPU), first 60 | 60 | median 0.0004, p95 0.092, 3 flips (5%) |
+| against the bf16 oracle, first 60 | 60 | median 0.0009, p95 0.201, 5 flips (8.3%); accuracy 0.90 and 0.85 |
+
+Tolerances of 10.7 on this configuration: median met; p95 **not met** (0.301 against the float32 build at n = 240; 0.092 against the fp16 build at n = 60); flips **not met** (3.3% at n = 240); accuracy within 1 point: 0.900 against 0.917, **not met** by 0.7 points of difference measured as 1.7 (inside the intervals). The fp16 activations of the cuda layout widen the tail compared with the float32 text graph run on WebGPU in 10.9. Not tried: a float32 text graph with this runtime and the fp16 vision graph.
+Not tested with this runtime: the audio and text packages of this library in the browser (the library pins 1.31.1 for those; `peerDependencies` accepts `>=1.30.0`), a stable release. Using the nightly means serving the dist files of that version next to the page (`ORT_DIR` of `browser-run.mjs`) and passing `modules: { ort }` and a tokenizer module that resolves to the same files.
+
+**WASM threads (vision graph, cpu layout fp32, onnxruntime-web 1.31.1, Chrome, median of 3 warm runs, one image of 192 tokens):** 1 thread 14.3 s; 2 threads 7.2 s; 4 threads 3.8 s; 8 threads 3.8 s (no gain beyond the performance cores); outputs identical. `crossOriginIsolated` is required: `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` (or `credentialless`, which lets cross-origin fetches without CORP through). SIMD cannot be switched off in this version (the flag changed nothing). The blog this is meant for is served by nginx in a container (its `nginx.conf` has `add_header` lines), so the two headers can be set there for the demo path; the App Platform service worker route is the fallback if they cannot. Not deployed.
+
+**LiteRT.** Not attempted. The converter's LiteRT path (`pack_litert`) exports language models through `litert_torch.generative.export_hf` with logits as the only output; a vision tower is not that path (a custom export of the tower with a Conv3D expressed as patchify and MatMul, a fixed grid, the position embedding and the three DeepStack mergers, then LiteRT.js on WebGPU, checked against the CPU), the pinned environment is not installed here, and with the vision graph right on WebGPU in 1.32 the need that motivated it is gone. What would be missing is that export and its parity run; its viability (unsupported operators, size, time) is therefore unknown.
+
+**Minimal reproduction.** Not reduced to a small graph: a stand-alone model with the four position-embedding Gathers is correct (`browser-repro-gather.html`), and the fault needs the rest of the graph. Report ready for the onnxruntime project (not filed): "onnxruntime-web 1.22.0, 1.30.0 and 1.31.1, WebGPU EP, Chrome headless on Apple silicon: running `vision.onnx` of onnx-community/Qwen3-VL-4B-Instruct-ONNX (cuda layout, fp16) returns a wrong `image_features` (rms 0.27 against 0.61 on the WASM EP and CPU; max abs difference 6.9); isolated tensor by tensor: the four `Gather` nodes over `visual.pos_embed.weight` return, for two of them, the rows of the last; the `Squeeze` of the first output of the q/k/v `Split` returns the contents of the third; the rotary `Add` of the key equals the query's value. Correct from 1.32.0-dev.20261030 on. Inputs and a page: `recipes/visual-jev-image/browser-ortver.html`; the graph is public." The remaining item for the project would be a stable 1.32 release and a regression test for parallel same-shape nodes.

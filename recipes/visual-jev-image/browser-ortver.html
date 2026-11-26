@@ -1,0 +1,32 @@
+<!doctype html><meta charset="utf-8">
+<script type="module">
+import { prepareImage } from "/dist/media.js";
+const post = (p, o) => fetch(p, { method: "POST", body: JSON.stringify(o) });
+try {
+  const q = new URLSearchParams(location.search), v = q.get("v"), g = q.get("g") || "vision_orig.onnx";
+  const ort = await import(`/ortv/${v}/node_modules/onnxruntime-web/dist/ort.all.bundle.min.mjs`);
+  ort.env.wasm.wasmPaths = `/ortv/${v}/node_modules/onnxruntime-web/dist/`; ort.env.wasm.numThreads = +(q.get("threads") || 1); if (q.get("simd") === "0") ort.env.wasm.simd = false;
+  const x = (await (await fetch("/q.jsonl")).text()).trim().split("\n").map((l) => JSON.parse(l))[1];
+  const bmp = await createImageBitmap(await (await fetch("/img/" + x.image.split("/").pop())).blob());
+  const c = new OffscreenCanvas(bmp.width, bmp.height), cx = c.getContext("2d"); cx.drawImage(bmp, 0, 0);
+  const d = cx.getImageData(0, 0, bmp.width, bmp.height).data, rgb = new Uint8Array(bmp.width * bmp.height * 3);
+  for (let i = 0; i < bmp.width * bmp.height; i++) { rgb[i * 3] = d[i * 4]; rgb[i * 3 + 1] = d[i * 4 + 1]; rgb[i * 3 + 2] = d[i * 4 + 2]; }
+  const p = prepareImage(rgb, bmp.height, bmp.width, { patchSize: 16, mergeSize: 2, temporalPatchSize: 2, mean: [.5, .5, .5], std: [.5, .5, .5], minPixels: 65536, maxPixels: 200704 });
+  const f = new Float32Array(1), u = new Uint32Array(f.buffer);
+  const toH = (t) => { f[0] = t; const b = u[0], s = (b >>> 16) & 0x8000, e = ((b >>> 23) & 0xff) - 112, m = b & 0x7fffff; if (e <= 0) return s; if (e >= 31) return s | 0x7c00; let r = (e << 10) | (m >>> 13); if ((m & 0x1fff) > 0x1000 || ((m & 0x1fff) === 0x1000 && (r & 1))) r++; return s | r; };
+  const hv = (b) => { const sg = b >> 15 ? -1 : 1, e = (b >> 10) & 31, m = b & 1023; return e === 0 ? sg * m * 2 ** -24 : sg * (1 + m / 1024) * 2 ** (e - 15); };
+  const px = Uint16Array.from(p.pixelValues, toH), out = { v, threads: ort.env.wasm.numThreads, crossOriginIsolated, ver: ort.env?.versions?.web }, vals = {};
+  for (const ep of (q.get("eps") || "webgpu,wasm").split(",")) {
+    const t0 = performance.now();
+    const s = await ort.InferenceSession.create("/build/" + g, { executionProviders: [ep === "webgpu" ? { name: "webgpu", validationMode: "disabled" } : { name: "wasm" }], externalData: [{ path: "vision.onnx.data", data: location.origin + "/build/vision.onnx.data" }], logSeverityLevel: 3 });
+    const tl = performance.now() - t0, feeds = { pixel_values: q.get("dt") === "f32" ? new ort.Tensor("float32", p.pixelValues, [p.rows, p.dim]) : new ort.Tensor("float16", px, [p.rows, p.dim]), image_grid_thw: new ort.Tensor("int64", BigInt64Array.from(p.grid.map(BigInt)), [1, 3]) };
+    await s.run(feeds); const times = [];
+    let r; for (let i = 0; i < (+q.get("reps") || 1); i++) { const t1 = performance.now(); r = await s.run(feeds); const a = await r.image_features.getData(true); times.push(performance.now() - t1); }
+    const a = await r.image_features.getData(true); vals[ep] = a instanceof Uint16Array ? Float32Array.from(a, hv) : Float32Array.from(a, Number);
+    let s2 = 0; for (const t of vals[ep]) s2 += t * t; out[ep] = { loadMs: Math.round(tl), runMs: times.map(Math.round), rms: Math.sqrt(s2 / vals[ep].length), head: Array.from(vals[ep].slice(0, 3)) };
+    await s.release?.();
+  }
+  const ks = Object.keys(vals); if (ks.length === 2) { let mx = 0; for (let i = 0; i < vals[ks[0]].length; i++) mx = Math.max(mx, Math.abs(vals[ks[0]][i] - vals[ks[1]][i])); out.maxAbsDiff = mx; }
+  post("/result", out);
+} catch (e) { post("/result", { error: String(e?.stack ?? e).slice(0, 600) }); }
+</script>
