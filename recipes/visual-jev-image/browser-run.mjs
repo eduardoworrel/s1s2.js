@@ -1,7 +1,7 @@
 // node browser-run.mjs BUILD_DIR MANIFEST Q_JSONL IMG_DIR OUT.json [webgpu|wasm] [n]   (no puppeteer: the page posts its result to this server; Chrome is only launched)
 import http from "node:http"; import fs from "node:fs"; import path from "node:path"; import { spawn } from "node:child_process";
 const [build, manifest, qfile, imgdir, out, ep = "webgpu", n = "3"] = process.argv.slice(2), LIB = new URL("../../", import.meta.url).pathname;
-const roots = { "/build/": build + "/", "/ort/": process.env.ORT_DIR ?? LIB + "node_modules/onnxruntime-web/dist/", "/tjs/": LIB + "node_modules/@huggingface/transformers/dist/", "/dist/": LIB + "dist/", "/img/": imgdir + "/", "/ortv/": (process.env.ORTV ?? "/Users/pc/cai/image-jev/ortv") + "/" };
+const roots = { "/build/": build + "/", "/ort/": process.env.ORT_DIR ?? LIB + "node_modules/onnxruntime-web/dist/", "/tjs/": LIB + "node_modules/@huggingface/transformers/dist/", "/dist/": LIB + "dist/", "/img/": imgdir + "/", "/ortv/": (process.env.ORTV ?? "ortv") + "/" };
 const mime = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm", ".jpg": "image/jpeg" };
 let resolveResult; const done = new Promise((r) => (resolveResult = r));
 const hdr = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "Cross-Origin-Resource-Policy": "same-origin" };
