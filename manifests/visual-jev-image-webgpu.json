@@ -1,0 +1,202 @@
+{
+ "schema": "s1s2.manifest/1",
+ "id": "visual-jev-4b-onnx-s1s2-webgpu",
+ "modalities": [
+  "image"
+ ],
+ "repo": "eduardoworrel/Visual-Jev-4B-ONNX-S1S2-WebGPU",
+ "revision": "b83e193512efc9e4f91f32a17e49be1ac91b71aa",
+ "license": "Apache-2.0",
+ "image": {
+  "preprocess": {
+   "kind": "qwen-vl-patches",
+   "patchSize": 16,
+   "mergeSize": 2,
+   "temporalPatchSize": 2,
+   "mean": [
+    0.5,
+    0.5,
+    0.5
+   ],
+   "std": [
+    0.5,
+    0.5,
+    0.5
+   ],
+   "resample": "pillow-bicubic",
+   "minPixels": 65536,
+   "maxPixels": 200704,
+   "referenceMaxPixels": 16777216
+  },
+  "vision": {
+   "runtime": "onnx",
+   "graph": {
+    "path": "vision.onnx",
+    "sha256": "94bafae58d1504024c1c4e134272ec576e6b5a5d3ac45fbcc9585d03fe8d5a94",
+    "size": 327591768
+   },
+   "data": [
+    {
+     "path": "vision.onnx.data",
+     "sha256": "7d06ee779de1bb4974d3dc97728577a834a3d78237f477d17aab676528c56a44",
+     "size": 667229184
+    }
+   ],
+   "inputs": {
+    "pixelValues": "pixel_values",
+    "grid": "image_grid_thw"
+   },
+   "outputs": {
+    "features": "image_features",
+    "deepstack": [
+     "deepstack_0",
+     "deepstack_1",
+     "deepstack_2"
+    ]
+   },
+   "devices": [
+    "webgpu",
+    "wasm",
+    "cpu"
+   ]
+  },
+  "text": {
+   "runtime": "onnx",
+   "graph": {
+    "path": "text.onnx",
+    "sha256": "78535eef73a8bb6575aadeac4d81de7ecdc4c6e50228c2df9d370c555b0e28b4",
+    "size": 1123413
+   },
+   "data": [
+    {
+     "path": "text.onnx.data",
+     "sha256": "35af9fdd5336a02c645b327703dc4ccb0735708233d8eefa902a80cfad0a51d6",
+     "size": 2033844224
+    },
+    {
+     "path": "text.onnx.data_1",
+     "sha256": "c21d6075a2715e8e398a8cac4659a1e89fd54e4f7169347ba34e04153c4e4a26",
+     "size": 231243776
+    }
+   ],
+   "inputs": {
+    "embeds": "inputs_embeds",
+    "attentionMask": "attention_mask",
+    "positionIds": "position_ids",
+    "deepstack": [
+     "deepstack_0",
+     "deepstack_1",
+     "deepstack_2"
+    ]
+   },
+   "cache": {
+    "pastKey": "past_key_values.%d.key",
+    "pastValue": "past_key_values.%d.value",
+    "presentKey": "present.%d.key",
+    "presentValue": "present.%d.value"
+   },
+   "output": {
+    "hidden": "hidden"
+   },
+   "model": {
+    "layers": 36,
+    "kvHeads": 8,
+    "headDim": 128,
+    "hidden": 2560,
+    "vocab": 151936
+   },
+   "ioDtype": "float16",
+   "devices": [
+    "webgpu",
+    "wasm",
+    "cpu"
+   ]
+  },
+  "embeddings": {
+   "file": {
+    "path": "embedding.fp16",
+    "sha256": "894430cf9d1953269a321711869f694f40e57bf08ed8d3feb3a0c189e202334a",
+    "size": 777912320
+   },
+   "format": "f16"
+  },
+  "tokenizer": {
+   "tokenizer": {
+    "path": "tokenizer.json",
+    "sha256": "a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7",
+    "size": 7032403
+   },
+   "config": {
+    "path": "tokenizer_config.json",
+    "sha256": "c2da771801886ad9ae98181793ffd3dfb7f1af30f6f7c6a4e15d7dbba52e2399",
+    "size": 10868
+   }
+  },
+  "prompt": {
+   "imagePad": 151655,
+   "visionStart": 151652,
+   "visionEnd": 151653,
+   "imStart": 151644,
+   "imEnd": 151645
+  },
+  "readout": {
+   "kind": "option-letters",
+   "tokenIds": [
+    362,
+    425,
+    356,
+    422,
+    468,
+    434,
+    479,
+    472,
+    358,
+    619,
+    730,
+    444,
+    386,
+    451,
+    506,
+    393
+   ],
+   "rows": {
+    "path": "option_rows.f16",
+    "sha256": "2852e2834b9a475d5a83bb1a9c32f81f4d1135d474ce81a6fc4d614055208c06",
+    "size": 81920
+   },
+   "minOptions": 2,
+   "maxOptions": 16,
+   "temperature": 1
+  },
+  "notes": "fp16 build (cuda layout of the public Qwen3-VL ONNX graphs) with the Visual Jev LoRA fused. The vision graph is listed for WebGPU and runs there by default: it is right only with onnxruntime-web 1.32.0-dev.20261110 or later (1.31.1 and earlier return wrong values for it; spec/MULTIMODAL.md 10.10). Questions with 2 to 16 lettered options about one image, scored by the LM-head logit of the option letter (Visual Jev, arXiv:2609.25845). English only; raw probabilities, overconfident.",
+  "fidelity": {
+   "measuredOn": "2026-11-26",
+   "environment": "Apple silicon Mac 16 GB; Chrome headless; onnxruntime-web 1.32.0-dev.20261110-53934832d (both graphs on WebGPU)",
+   "set": "ScienceQA test split, first 240 questions with an image and 2 to 8 options; pixel budget 65,536 to 200,704",
+   "accuracy": {
+    "n": 240,
+    "value": 0.9,
+    "wilson95": [
+     0.856,
+     0.932
+    ],
+    "cpuFloat32Build": 0.917
+   },
+   "againstCpuFloat32Build": {
+    "n": 240,
+    "medianAbsDp": 0.0012,
+    "p95AbsDp": 0.301,
+    "maxAbsDp": 0.878,
+    "decisionFlips": 8
+   },
+   "timePerQuestionMs": {
+    "median": 4675,
+    "p95": 6457,
+    "visionMedian": 727,
+    "branchMedian": 3942
+   },
+   "demoSixDrawings": "6 of 6 correct; 3.1 to 4.6 s per question; peak resident memory of the Chrome processes 4.4 GB",
+   "toleranceStatus": "p95 and flips against the CPU not met; see spec/MULTIMODAL.md 10.9 and 10.10"
+  }
+ }
+}

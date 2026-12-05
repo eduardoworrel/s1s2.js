@@ -106,3 +106,26 @@ test("manifests/visual-jev-image.json is the package manifest of the Hub repo, e
   if (!pkg) return;   // optional: S1S2_IMAGE_PACKAGE_DIR=<the package folder> compares it with the package's own manifest.json
   assert.deepEqual({ ...lib, revision: "" }, { ...JSON.parse(readFileSync(path.join(pkg, "manifest.json"), "utf8")), revision: "" });
 });
+
+test("manifests/visual-jev-image-webgpu.json: the fp16 package, vision listed for WebGPU, equal to the package manifest except the revision", () => {
+  const lib = readJson("manifests/visual-jev-image-webgpu.json");
+  assert.equal(lib.repo, "eduardoworrel/Visual-Jev-4B-ONNX-S1S2-WebGPU");
+  assert.match(lib.revision, /^[0-9a-f]{40}$/);
+  assert.ok(lib.image.vision.devices.includes("webgpu") && lib.image.text.ioDtype === "float16");
+  assert.ok(!readJson("manifests/visual-jev-image.json").image.vision.devices.includes("webgpu"));   // the main package keeps vision off WebGPU
+  const pkg = process.env.S1S2_IMAGE_WEBGPU_PACKAGE_DIR;
+  if (!pkg) return;
+  assert.deepEqual({ ...lib, revision: "" }, { ...JSON.parse(readFileSync(path.join(pkg, "manifest.json"), "utf8")), revision: "" });
+});
+
+test("the WebGPU image README snippet (no network): the vision graph defaults to WebGPU when the manifest lists it, to WASM when it does not", async () => {
+  const { loadMedia } = await import("../dist/media.js");
+  const web = readJson("manifests/visual-jev-image-webgpu.json");
+  for (const doc of ["README.md", "README.pt-BR.md"]) {
+    const text = readFileSync(path.join(ROOT, doc), "utf8"), url = /manifest: "(https:\/\/huggingface\.co\/eduardoworrel\/Visual-Jev-4B-ONNX-S1S2-WebGPU\/resolve\/main\/manifest\.json)"/.exec(text);
+    assert.ok(url, `${doc}: no WebGPU manifest URL`); assert.match(text, /1\.32\.0-dev\.20261110/);
+    const asked = [], fetchFn = async (u) => { asked.push(String(u)); return String(u) === url[1] ? { ok: true, status: 200, json: async () => web } : { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) }; };
+    await assert.rejects(() => loadMedia({ manifest: url[1], modality: "image", device: "cpu", cacheDir: path.join(tmpdir(), "s1s2-doc-test-w-" + process.pid), modules: { ort: {}, transformers: {} }, tokenizer: { encode: () => [], decode: () => "" }, fetch: fetchFn }), /404|HTTP/);
+    assert.ok(asked.some((u) => u.includes("/Visual-Jev-4B-ONNX-S1S2-WebGPU/resolve/")), `${doc}: no file URL under the WebGPU repo`);
+  }
+});

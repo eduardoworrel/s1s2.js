@@ -137,7 +137,9 @@ Demo: [`examples/audio-turn`](examples/audio-turn) (`node examples/serve-media.m
 
 [Experimente a demo do Visual Jev com WebGPU experimental](https://webai.blog.br/demos/s1s2/imagem/).
 
-A biblioteca também lê um **pacote de imagem**: o [Visual Jev](https://arxiv.org/abs/2609.25845) (Guanxu Yu, Yuhang Yao), uma LoRA sobre o Qwen3-VL-4B-Instruct que responde perguntas de escolha sobre uma imagem, em builds ONNX int4 para Chrome e Node ([`eduardoworrel/Visual-Jev-4B-ONNX-S1S2`](https://huggingface.co/eduardoworrel/Visual-Jev-4B-ONNX-S1S2), 3,8 GB). Uma pergunta é uma lista de 2 a 16 opções (em inglês); a resposta é uma probabilidade por opção, lida do logit da letra da opção na cabeça do modelo.
+A biblioteca também lê um **pacote de imagem**: o [Visual Jev](https://arxiv.org/abs/2609.25845) (Guanxu Yu, Yuhang Yao), uma LoRA sobre o Qwen3-VL-4B-Instruct que responde perguntas de escolha sobre uma imagem, em builds ONNX int4 para Chrome e Node (dois pacotes abaixo). Uma pergunta é uma lista de 2 a 16 opções (em inglês); a resposta é uma probabilidade por opção, lida do logit da letra da opção na cabeça do modelo.
+
+Estável, com o onnxruntime-web 1.31.1 (a versão que esta biblioteca fixa): o pacote principal, visão em WASM.
 
 ```js
 import * as ort from "onnxruntime-web/webgpu";
@@ -148,8 +150,8 @@ const reader = await loadMedia({
   manifest: "https://huggingface.co/eduardoworrel/Visual-Jev-4B-ONNX-S1S2/resolve/main/manifest.json",
   modality: "image",
   modules: { ort, transformers },
-  device: "webgpu",            // o grafo de texto; o de visão roda em WASM (visionDevice: "wasm", também o padrão aqui)
-  visionDevice: "wasm",
+  device: "webgpu",            // o grafo de texto
+  visionDevice: "wasm",        // o grafo de visão erra em WebGPU na 1.31.1
 });
 // rgba: ImageData.data de um canvas
 const r = await reader.decide({ image: { rgb: rgba, width, height, channels: 4 },
@@ -157,8 +159,28 @@ const r = await reader.decide({ image: { rgb: rgba, width, height, channels: 4 }
 console.log(r.answers[0].decision, r.answers[0].probability, r.cost);
 ```
 
-- **Custo:** Chrome, Apple silicon (16 GB), texto em WebGPU e visão em WASM, uma pergunta por imagem: mediana de 15,6 s por pergunta (visão 10,8 s, a pergunta 4,3 s); cerca de 3 GB residentes; 3,8 GB para baixar. No Node CPU, 2 a 3 s em 3 perguntas.
-- **Limites:** o grafo de visão está **errado em WebGPU** no onnxruntime-web 1.31.1 (por isso WASM). Só Chrome e desktop. As tolerâncias de referência escritas antes das medições **não foram cumpridas**: contra um oráculo PyTorch em bfloat16 (float32 não cabe em 16 GB), n = 60, p95 da diferença de probabilidade 0,198 e 6,7% de trocas de decisão; Chrome contra CPU, n = 240, p95 0,136 (trocas 2,9%). Acurácia em 240 perguntas do ScienceQA, que **não** é o benchmark do artigo e está fora das famílias de treino: 0,917 (CPU), 0,925 (Chrome). Os números do próprio artigo não foram reproduzidos. As probabilidades são brutas e superconfiantes.
+15,6 s por pergunta no Chrome (visão 10,8 s com uma thread WASM; com quatro threads e isolamento de origem cruzada a visão leva 3,8 s), cerca de 3 GB residentes, 3,8 GB para baixar.
+
+Mais rápido, com uma **versão de desenvolvimento** do onnxruntime-web (`1.32.0-dev.20261110-53934832d` ou posterior, não é versão estável): o pacote WebGPU, com a visão também em WebGPU.
+
+```js
+import * as ort from "onnxruntime-web/webgpu";      // precisa resolver para o onnxruntime-web 1.32.0-dev.20261110 ou posterior
+import * as transformers from "@huggingface/transformers";
+import { loadMedia } from "@s1s2/web/media";
+
+const reader = await loadMedia({
+  manifest: "https://huggingface.co/eduardoworrel/Visual-Jev-4B-ONNX-S1S2-WebGPU/resolve/main/manifest.json",
+  modality: "image",
+  modules: { ort, transformers },
+  device: "webgpu",            // o manifest lista WebGPU para o grafo de visão, que então roda lá
+});
+const r = await reader.decide({ image: { rgb: rgba, width, height, channels: 4 },
+  questions: [{ name: "dog", instruction: "Is there a dog in the image?", options: ["yes", "no"] }] });
+```
+
+4,7 s por pergunta (mediana, 240 perguntas), cerca de 4,4 GB residentes, 4,05 GB para baixar ([`eduardoworrel/Visual-Jev-4B-ONNX-S1S2-WebGPU`](https://huggingface.co/eduardoworrel/Visual-Jev-4B-ONNX-S1S2-WebGPU)). A 1.32 é versão de desenvolvimento; os pacotes de texto e áudio desta biblioteca não foram testados nela.
+
+- **Limites:** só Chrome e desktop. As tolerâncias de referência escritas antes das medições **não foram cumpridas**. Pacote principal: contra um oráculo PyTorch em bfloat16 (float32 não cabe em 16 GB), n = 60, p95 da diferença de probabilidade 0,198 e 6,7% de trocas de decisão; Chrome contra CPU, n = 240, p95 0,136. Pacote WebGPU: acurácia 0,900 (95%: 0,856 a 0,932) em 240 perguntas do ScienceQA contra 0,925 do principal, p95 0,301 e 8 trocas (3,3%) contra a CPU. O ScienceQA **não** é o benchmark do artigo e está fora das famílias de treino; os números do próprio artigo não foram reproduzidos. As probabilidades são brutas e superconfiantes.
 - Desenho, tolerâncias e o estado medido de cada uma: [`spec/MULTIMODAL.md`](spec/MULTIMODAL.md) seção 10; como o pacote é feito: [`recipes/visual-jev-image`](recipes/visual-jev-image).
 
 ## Previsão de recusa (experimental)
