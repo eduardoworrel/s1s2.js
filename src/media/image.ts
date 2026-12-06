@@ -6,6 +6,7 @@ import { detectPlatform, webgpuStatus, importOptional } from "../runtime.js";
 import { embeddingTable, fileTable, httpRangeTable, embeddingTableFromBytes, f16ToF32, type EmbeddingTable } from "../backends/embeddings.js";
 import { tokenizerFromJson, type Tok } from "../tok.js";
 import { f32ToF16Bits } from "./decoder.js";
+import { headGraphBytes } from "./headGraph.js";
 import { positionEmbeddings, prepareImage, prefixText, suffixText, mropePositions, nextPosition, optionScores, rgbaToRgb, MIN_OPTIONS, MAX_OPTIONS } from "./imagePrep.js";
 import type { ImageSpec, MediaCost } from "./types.js";
 
@@ -59,6 +60,10 @@ export interface ImageLoadOptions {
   /** Diagnostics: called with the prefix inputs of each decide() (embeddings, positions, DeepStack rows) before the text graph runs. */
   onPrefix?: (p: { embeds: Float32Array; positions: BigInt64Array; deepstack: Float32Array[]; length: number }) => void;
   fetch?: typeof fetch;
+  /** Where System 2 scores the vocabulary: "ort" (default on Node CPU: an ONNX Runtime Gemm on the tied table, float32 after load, about 1.6 GB more memory) or "js" (a JavaScript loop over the float16 table). */
+  head?: "ort" | "js";
+  /** Threads of the head graph (default: ONNX Runtime's own). */
+  headThreads?: number;
 }
 
 const base = (p: string) => p.split("/").pop()!;
@@ -67,8 +72,28 @@ const u16 = (u: Uint8Array) => new Uint16Array(u.buffer.slice(u.byteOffset, u.by
 export class ImageModel {
   constructor(private spec: ImageSpec, private ort: any, private vision: any, private text: any, private table: EmbeddingTable, private tok: Tok, private rows: Float32Array,
               readonly device: string, private noCache = false, private posTable: Float32Array | null = null, private onPrefix?: ImageLoadOptions["onPrefix"],
-              private loadHead?: () => Promise<Uint16Array>) {}
+              private loadHead?: () => Promise<Uint16Array>, private headSession?: (table: Uint16Array) => Promise<any>) {}
   private head: Promise<Uint16Array> | null = null;
+  private ortHead: Promise<any | null> | null = null;
+  /**
+   * Arg max of the tied LM head at one hidden row. On Node CPU the scores come from an ONNX Runtime Gemm (multithreaded, built once from the table);
+   * elsewhere, or if that graph cannot be built, from the JavaScript loop. First index on ties either way.
+   */
+  async headArgmax(hidden: Float32Array): Promise<{ id: number; logit: number }> {
+    const table = await this.headTable();
+    if (this.headSession) {
+      this.ortHead ??= this.headSession(table).catch(() => null);
+      const s = await this.ortHead;
+      if (s) {
+        const r = await s.run({ hidden: new this.ort.Tensor("float32", hidden, [1, hidden.length]) });
+        const l = r.logits.data as Float32Array;
+        let best = -Infinity, id = 0;
+        for (let v = 0; v < l.length; v++) if (l[v] > best) { best = l[v]; id = v; }
+        return { id, logit: best };
+      }
+    }
+    return headArgmax(hidden, table, hidden.length);
+  }
   /** The whole embedding table (float16 [vocab, hidden]), which is also the LM head (tied): loaded once, on the first generate(). */
   headTable(): Promise<Uint16Array> {
     if (!this.head) {
@@ -277,8 +302,8 @@ export class ImageSession {
   /** The token the full-vocabulary head ranks first at the readout position (after "Answer:"), and whether it is the decided letter. */
   async readoutToken(question?: string | number): Promise<{ id: number; text: string; isDecidedLetter: boolean }> {
     if (this.disposed) throw new Error("session: disposed");
-    const i = this.index(question), H = this.kept[i].last.length;
-    const { id } = headArgmax(this.kept[i].last, await this.m.headTable(), H);
+    const i = this.index(question);
+    const { id } = await this.m.headArgmax(this.kept[i].last);
     return { id, text: this.m.tokenizer().decode([id]), isDecidedLetter: id === this.m.letterId(this.kept[i].choice) };
   }
   async generate(prompt: string, o: ImageGenerateOptions = {}): Promise<ImageGenerateResult> {
@@ -286,7 +311,7 @@ export class ImageSession {
     const t0 = Date.now(), i = this.index(o.question), st = this.kept[i], tok = this.m.tokenizer(), max = o.maxNewTokens ?? 64;
     const abort = () => { if (o.signal?.aborted) { const e = new Error("generate: aborted"); e.name = "AbortError"; throw e; } };
     abort();
-    const table = await this.m.headTable(), H = st.last.length, stop = this.m.stopIds();
+    const stop = this.m.stopIds();
     const letter = this.m.letterId(st.choice);
     const cont = [letter, ...tok.encode(`<|im_end|>\n<|im_start|>user\n${prompt.trim()}<|im_end|>\n<|im_start|>assistant\n`)];
     let t = Date.now();
@@ -297,7 +322,7 @@ export class ImageSession {
     try {
       for (;;) {
         t = Date.now();
-        const { id } = headArgmax(r.last, table, H);
+        const { id } = await this.m.headArgmax(r.last);
         head += Date.now() - t;
         if (stop.has(id)) { finish = "stop"; break; }
         out.push(id);
@@ -376,5 +401,9 @@ export async function loadImage(spec: ImageSpec, o: ImageLoadOptions): Promise<I
     else b = await files.bytes(repo, revision, ef.file);   // the whole table (vocab x hidden float16) in memory: about 0.78 GB for Qwen3-VL-4B
     return b.byteOffset % 2 ? u16(b) : new Uint16Array(b.buffer, b.byteOffset, b.byteLength / 2);
   };
-  return new ImageModel(spec, ort, vision, text, table, tok, rows, device, !!o.noCache, posTable, o.onPrefix, loadHead);
+  const { vocab } = spec.text.model;
+  const headSession = platform === "node" && o.head !== "js"
+    ? async (t: Uint16Array) => ort.InferenceSession.create(headGraphBytes(t, vocab, H), { executionProviders: ["cpu"], graphOptimizationLevel: "all", logSeverityLevel: 3, ...(o.headThreads ? { intraOpNumThreads: o.headThreads } : {}) })
+    : undefined;
+  return new ImageModel(spec, ort, vision, text, table, tok, rows, device, !!o.noCache, posTable, o.onPrefix, loadHead, headSession);
 }

@@ -112,3 +112,41 @@ test("generate honours an aborted signal; a stop token first gives empty text", 
   const g = await d.session.generate("x");
   assert.equal(g.text, ""); assert.equal(g.tokens, 0); assert.equal(g.finishReason, "stop");
 });
+
+test("the ONNX head graph scores the vocabulary like the JavaScript loop", async (t) => {
+  let ort;
+  try { ort = await import("onnxruntime-node"); } catch { t.skip("onnxruntime-node is not installed"); return; }
+  const { headGraphBytes } = await import("../dist/media.js");
+  const V = 257, Hd = 36;
+  let seed = 7; const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32) - 0.5;
+  const f16 = (x) => { const b = new Float32Array([x]), i = new Uint32Array(b.buffer)[0]; const s = (i >>> 16) & 0x8000, e = ((i >>> 23) & 0xff) - 127 + 15, m = (i >>> 13) & 0x3ff; return e <= 0 ? s : e >= 31 ? s | 0x7c00 : s | (e << 10) | m; };
+  const table = Uint16Array.from({ length: V * Hd }, () => f16(rnd()));
+  const session = await ort.InferenceSession.create(headGraphBytes(table, V, Hd), { executionProviders: ["cpu"], logSeverityLevel: 3 });
+  for (let k = 0; k < 8; k++) {
+    const h = Float32Array.from({ length: Hd }, () => rnd() * 4);
+    const { logits } = await session.run({ hidden: new ort.Tensor("float32", h, [1, Hd]) });
+    assert.equal(logits.dims.join(","), `1,${V}`);
+    let best = 0; for (let v = 1; v < V; v++) if (logits.data[v] > logits.data[best]) best = v;
+    const js = headArgmax(h, table, Hd);
+    assert.equal(best, js.id);
+    assert.ok(Math.abs(logits.data[best] - js.logit) < 1e-3);
+  }
+  assert.throws(() => headGraphBytes(table.subarray(1), V, Hd), /expected/);
+});
+
+test("generate takes the head's tokens from the head session when the model has one", async () => {
+  const f = fakeModel();
+  const seen = [];
+  f.m.headSession = async () => ({ run: async ({ hidden }) => { seen.push(hidden.dims[1]); const l = new Float32Array(V); l[IM_END] = 5; return { logits: { data: l } }; } });
+  f.text.script = [0, LETTERS[0]];
+  const d = await f.m.decide(REQ, { keepState: true });
+  f.text.script = [9];   // the fake graph's hidden row would make the JS head answer token 9; the session says <|im_end|>
+  const g = await d.session.generate("Explain.");
+  assert.equal(g.text, ""); assert.equal(g.finishReason, "stop");
+  assert.deepEqual(seen, [H]);
+  f.m.headSession = async () => { throw new Error("no ort"); };   // a head that cannot be built falls back to the JavaScript loop
+  f.m.ortHead = null;
+  f.text.script = [9, IM_END];
+  assert.equal((await d.session.generate("Explain.")).text, "t9");
+  d.session.dispose();
+});
