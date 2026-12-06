@@ -60,7 +60,7 @@ export interface ImageLoadOptions {
   /** Diagnostics: called with the prefix inputs of each decide() (embeddings, positions, DeepStack rows) before the text graph runs. */
   onPrefix?: (p: { embeds: Float32Array; positions: BigInt64Array; deepstack: Float32Array[]; length: number }) => void;
   fetch?: typeof fetch;
-  /** Where System 2 scores the vocabulary: "ort" (default on Node CPU: an ONNX Runtime Gemm on the tied table, float32 after load, about 1.6 GB more memory) or "js" (a JavaScript loop over the float16 table). */
+  /** Where System 2 scores the vocabulary: "ort" (default on Node CPU: an ONNX Runtime Gemm on the tied table, a float32 copy of the table, about 1.9 GB resident, built on the first generate()) or "js" (a JavaScript loop over the float16 table). */
   head?: "ort" | "js";
   /** Threads of the head graph (default: ONNX Runtime's own). */
   headThreads?: number;
@@ -80,9 +80,9 @@ export class ImageModel {
    * elsewhere, or if that graph cannot be built, from the JavaScript loop. First index on ties either way.
    */
   async headArgmax(hidden: Float32Array): Promise<{ id: number; logit: number }> {
-    const table = await this.headTable();
     if (this.headSession) {
-      this.ortHead ??= this.headSession(table).catch(() => null);
+      // The session keeps its own float32 copy of the table: once it is built the float16 one (0.78 GB) is dropped. A session that cannot be built leaves the JavaScript loop.
+      this.ortHead ??= this.headTable().then((t) => this.headSession!(t)).then((s) => { this.head = null; return s; }, () => null);
       const s = await this.ortHead;
       if (s) {
         const r = await s.run({ hidden: new this.ort.Tensor("float32", hidden, [1, hidden.length]) });
@@ -92,8 +92,9 @@ export class ImageModel {
         return { id, logit: best };
       }
     }
-    return headArgmax(hidden, table, hidden.length);
+    return headArgmax(hidden, await this.headTable(), hidden.length);
   }
+
   /** The whole embedding table (float16 [vocab, hidden]), which is also the LM head (tied): loaded once, on the first generate(). */
   headTable(): Promise<Uint16Array> {
     if (!this.head) {
