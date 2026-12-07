@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-07)
 
 - Image reader, System 2: `decide(req, { keepState: true })` keeps each question's state and `session.generate(prompt, { maxNewTokens })` continues from it (the decided letter, a new user turn, greedy decoding on the tied LM head), without reading the image again. On Node CPU the head runs as an ONNX Runtime Gemm built from the embedding table (`loadMedia({ head: "ort" | "js", headThreads })`; "ort" is the default on Node and costs about 1.9 GB resident after the first `generate()`); the JavaScript loop stays for the browser and as the fallback. Measured on 2 threads (Visual Jev, 10 questions, 48 new tokens at most): 0.33 s per generated token with the JavaScript head, 0.083 s with the ONNX head (the head part 269 ms to 21 ms), the generated texts identical in all 10.
 - Image reader: a second package, `eduardoworrel/Visual-Jev-4B-ONNX-S1S2-WebGPU` (float16, cuda layout), whose manifest (`manifests/visual-jev-image-webgpu.json`) lists WebGPU for the vision graph, so `loadMedia` runs it there by default: 4.7 s per question in Chrome, but it needs onnxruntime-web 1.32.0-dev.20261110 or later (a development build; 1.31.1 and earlier get the vision graph wrong). Tolerances not met (p95 0.301, 3.3% flips against the CPU); text and audio were not tried on 1.32.
