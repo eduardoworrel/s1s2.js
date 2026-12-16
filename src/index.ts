@@ -10,6 +10,7 @@ export { Files, IntegrityError, sha256Hex, verifyFileOnce } from "./files.js";
 export { canShareState, createGate, resolveGenerateOptions, GENERATE_DEFAULTS, type Backend, type StateHandle, type PrefillResult, type GenerateOptions } from "./backend.js";
 export { planBuilds, deviceFor, autoOrder, detectPlatform, detectWebGPU, webgpuStatus, GENAI_BROWSER_CPU_NOTE, detectCuda, type Device, type DeviceChoice, type Caps, type Plan } from "./runtime.js";
 export { genaiFromSession, createGenai, wrapSession, parsePlacement, assertWebGpuPlacement, blockPlan } from "./backends/genai.js";
+export { createGenaiNative, type GenaiNativeOptions, type GenaiNativeBackend } from "./backends/genaiNative.js";
 export { createDecodeOnly } from "./backends/decodeOnly.js";
 export { embeddingTable, embeddingTableFromBytes, httpRangeTable, fileTable, f16ToF32, type EmbeddingTable } from "./backends/embeddings.js";
 export { transformersJsFromModel } from "./backends/transformersjs.js";

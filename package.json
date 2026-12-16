@@ -60,7 +60,8 @@
     "@litertjs/core": "2.6.0",
     "@mlc-ai/web-llm": ">=0.2.86",
     "onnxruntime-node": ">=1.30.0",
-    "onnxruntime-web": ">=1.30.0"
+    "onnxruntime-web": ">=1.30.0",
+    "koffi": ">=2.9.0"
   },
   "peerDependenciesMeta": {
     "@huggingface/transformers": {
@@ -76,6 +77,9 @@
       "optional": true
     },
     "@litertjs/core": {
+      "optional": true
+    },
+    "koffi": {
       "optional": true
     }
   },
