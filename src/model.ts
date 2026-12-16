@@ -13,6 +13,7 @@ import { decide, generate, type Engine, type DecideOptions, type DecisionSession
 import type { DecisionRequest } from "./questions.js";
 import { detectPlatform, webgpuStatus, detectCuda, planBuilds, importOptional, type Caps, type Device, type DeviceChoice, type Plan } from "./runtime.js";
 import { genaiFromSession, createGenai, type GenaiOptions } from "./backends/genai.js";
+import { createGenaiNative } from "./backends/genaiNative.js";
 import { embeddingTableFromBytes, httpRangeTable, fileTable, type EmbeddingTable } from "./backends/embeddings.js";
 import { createDecodeOnly } from "./backends/decodeOnly.js";
 import { transformersJsFromModel } from "./backends/transformersjs.js";
@@ -20,6 +21,12 @@ import { createWebllm, type Recovery } from "./backends/webllm.js";
 import { createLiteRt, embedFromF16Reader, httpRangeReader, LITERTJS_VERSION } from "./backends/litert.js";
 
 export interface LoadOptions {
+  /**
+   * Node: run genai builds on onnxruntime-genai's own generation loop (backends/genaiNative.ts) instead of an
+   * onnxruntime-node session: the model state stays on the device between tokens. `library` is libonnxruntime-genai;
+   * `provider` the genai execution provider ("cuda" default). onnxruntime-node is not loaded for these builds.
+   */
+  genaiNative?: { library: string; provider?: string; maxLength?: number; koffi?: unknown };
   /** Manifest object, or a URL / Node path to its JSON. */
   manifest: Manifest | Record<string, unknown> | string;
   /** Build name from the manifest; overrides runtime. */
@@ -165,7 +172,8 @@ export class S1S2 {
     let ort: any = mods.ort ?? null, cuda = false;
     const wantsOrt = (r?: string) => !r || r === "auto" || r === "genai" || r === "decode-only";
     const req = opts.build ? m.builds[opts.build]?.runtime : opts.runtime;
-    if (platform === "node" && (wantsOrt(req) || opts.device === "cuda")) {
+    if (platform === "node" && opts.genaiNative) cuda = (opts.genaiNative.provider ?? "cuda") === "cuda";
+    else if (platform === "node" && (wantsOrt(req) || opts.device === "cuda")) {
       try { ort ??= await importOptional(NODE_ORT, () => dynImport(NODE_ORT), "ONNX Runtime in Node"); cuda = detectCuda(ort); }
       catch (e) { if (req === "genai" || req === "decode-only") throw e; }
     }
@@ -189,7 +197,7 @@ export class S1S2 {
 
     const loaders: Record<RuntimeName, (b: BuildSpec, d: Device) => Promise<Backend>> = {
       genai: async (b, d) => {
-        const o = platform === "browser" && d === "wasm" ? mods.ort : await loadOrt();
+        const o = platform === "node" && opts.genaiNative ? null : platform === "browser" && d === "wasm" ? mods.ort : await loadOrt();
         let kvHeadDim = b.kvHeadDim;
         if (b.files.genaiConfig) kvHeadDim = (await files.json(b.repo, b.revision, b.files.genaiConfig))?.model?.decoder?.head_size ?? kvHeadDim;
         // exclude_embeds builds: the token embedding table is a separate pinned file (role "embeddings", fp16 [vocab, hidden]).
@@ -213,6 +221,15 @@ export class S1S2 {
             return await createGenai(graph, dataUrl, basename(b.files.data.path), { ...gopts, modelKey: b.files.model.sha256 });
           }
           await files.local(b.repo, b.revision, b.files.data);
+          if (opts.genaiNative) {
+            const path = await dynImport("node:path");
+            return await createGenaiNative({
+              library: opts.genaiNative.library, provider: opts.genaiNative.provider ?? (d === "cpu" ? "cpu" : "cuda"),
+              modelDir: path.dirname(await files.local(b.repo, b.revision, b.files.model)),
+              hiddenOutput: b.hiddenOutput, forecastOutput: b.forecastOutput ?? null, eos, maxLength: opts.genaiNative.maxLength,
+              koffi: opts.genaiNative.koffi,
+            });
+          }
           nodeFloat16Workaround(o);
           const S = await o.InferenceSession.create(await files.local(b.repo, b.revision, b.files.model), { executionProviders: [d], graphOptimizationLevel: "all", logSeverityLevel: 3 });
           try { return genaiFromSession(S, o, gopts); } catch (e) { try { await S.release?.(); } catch { /* ignore */ } throw e; }
